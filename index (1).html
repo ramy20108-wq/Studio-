@@ -52,11 +52,11 @@ a.dl{color:var(--ac);display:block;margin:6px 0}
 
 <section id="image">
   <input id="photo" type="file" accept="image/*">
-  <p>لوّن بإصبعك <b>بس</b> المكان اللي عايز تغيّره. أي حاجة برّه التلوين هتفضل زي الأصل.</p>
+  <p>ارفع الصورة واكتب المطلوب بس. <b>التلوين اختياري</b>، استخدمه لو عايز تحدد المكان بالظبط.</p>
   <canvas id="cv" width="0" height="0"></canvas>
   <label>حجم الفرشة <input id="brush" type="range" min="1" max="15" value="5"></label>
   <button id="unpaint">امسح التلوين</button>
-  <textarea id="ip" rows="3" placeholder="مثال: غيّر لون القميص لأزرق غامق. (من غير تلوين: وصف صورة جديدة أو تعديل كامل)"></textarea>
+  <textarea id="ip" rows="3" placeholder="مثال: غيّر لون القميص لأزرق غامق"></textarea>
   <button id="edit">نفّذ</button>
   <div id="iout"></div>
 </section>
@@ -76,6 +76,8 @@ a.dl{color:var(--ac);display:block;margin:6px 0}
   <select id="dur"><option value="3s">3 ثواني</option><option value="5s" selected>5 ثواني</option><option value="10s">10 ثواني</option></select>
   <label>صورة تبدأ منها (اختياري) <input id="vimg" type="file" accept="image/*"></label>
   <button id="make">اعمل فيديو جديد</button>
+  <label>أو عدّل فيديو من موبايلك (لحد 10 ثواني) <input id="vfile" type="file" accept="video/*"></label>
+  <button id="mine">عدّل الفيديو بتاعي حسب الوصف</button>
   <button id="revise" disabled>عدّل آخر فيديو بالوصف ده</button>
   <button id="extend" disabled>كمّل آخر فيديو</button>
   <div id="vout"></div>
@@ -200,7 +202,7 @@ cv.onpointerup = cv.onpointercancel = () => { drawing = false; };
 $('unpaint').onclick = () => { mask.getContext('2d').clearRect(0, 0, mask.width, mask.height); painted = false; redraw(); };
 
 // يرجّع بكسلات الأصل في كل مكان مش متلوّن
-function composite(gen) {
+function composite(gen, area = mask) {
   const w = orig.width, h = orig.height;
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   const g = c.getContext('2d', { willReadFrequently: true });
@@ -208,9 +210,9 @@ function composite(gen) {
   const G = g.getImageData(0, 0, w, h);
   const soft = document.createElement('canvas'); soft.width = w; soft.height = h;
   const s = soft.getContext('2d', { willReadFrequently: true });
-  s.filter = `blur(${Math.max(2, w / 250)}px)`; s.drawImage(mask, 0, 0);
+  s.filter = `blur(${Math.max(2, w / 250)}px)`; s.drawImage(area, 0, 0);
   const S = s.getImageData(0, 0, w, h).data;
-  const M = mask.getContext('2d').getImageData(0, 0, w, h).data;
+  const M = area === mask ? mask.getContext('2d').getImageData(0, 0, w, h).data : S;
   const O = orig.getContext('2d').getImageData(0, 0, w, h);
   for (let i = 0; i < O.data.length; i += 4) {
     if (!M[i + 3]) continue;
@@ -219,6 +221,32 @@ function composite(gen) {
   }
   g.putImageData(O, 0, 0);
   return c;
+}
+// من غير تلوين: اكتشف المكان اللي اتغيّر ورجّع الباقي من الأصل
+function changedArea(gen) {
+  const w = orig.width, h = orig.height;
+  if (Math.abs(gen.width / gen.height - w / h) / (w / h) > .02) return null;
+  const sw = 256, sh = Math.max(1, Math.round(256 * h / w));
+  const small = src => {
+    const c = document.createElement('canvas'); c.width = sw; c.height = sh;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.filter = 'blur(1px)'; g.drawImage(src, 0, 0, sw, sh);
+    return g.getImageData(0, 0, sw, sh).data;
+  };
+  const a = small(orig), b = small(gen);
+  const c = document.createElement('canvas'); c.width = sw; c.height = sh;
+  const g = c.getContext('2d'); let n = 0;
+  g.fillStyle = '#000';
+  for (let i = 0; i < a.length; i += 4) {
+    if (Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i+1] - b[i+1]), Math.abs(a[i+2] - b[i+2])) > 30) {
+      const p = i / 4; n++;
+      g.fillRect(p % sw - 3, Math.floor(p / sw) - 3, 7, 7);
+    }
+  }
+  if (!n || n / (sw * sh) > .5) return null;
+  const full = document.createElement('canvas'); full.width = w; full.height = h;
+  full.getContext('2d').drawImage(c, 0, 0, w, h);
+  return full;
 }
 $('edit').onclick = () => run($('edit'), 'بيشتغل على الصورة...', async () => {
   let prompt = $('ip').value.trim();
@@ -231,6 +259,7 @@ $('edit').onclick = () => run($('edit'), 'بيشتغل على الصورة...', 
       prompt = 'Edit the first image. The second image only marks the target area in pink. Change only that area: ' + prompt + '. Keep framing, size, faces and everything else identical. Do not draw the pink marking.';
     }
   }
+  if (parts.length === 1) prompt = 'Edit this image: ' + prompt + '. Change only what is requested. Keep framing, faces, background and all other details identical.';
   parts.push({ text: prompt });
   const j = await api(`/models/${IMAGE_MODEL}:generateContent`, {
     contents: [{ role: 'user', parts }],
@@ -239,10 +268,20 @@ $('edit').onclick = () => run($('edit'), 'بيشتغل على الصورة...', 
   const out = (j.candidates?.[0]?.content?.parts || []).filter(p => p.inlineData && !p.thought).pop();
   if (!out) throw new Error('الموديل مارجعش صورة (ممكن الطلب اترفض)');
   let url = `data:${out.inlineData.mimeType};base64,${out.inlineData.data}`;
-  if (painted && parts.length > 1) url = composite(await loadImg(url)).toDataURL('image/png');
+  const raw = url;
+  const hasPhoto = parts.length > 1;
+  if (hasPhoto) {
+    const gen = await loadImg(raw);
+    const area = painted ? mask : changedArea(gen);
+    if (area) url = composite(gen, area).toDataURL('image/png');
+  }
   $('iout').textContent = '';
-  add($('iout'), 'img', { src: url, alt: 'النتيجة' });
-  add($('iout'), 'a', { className: 'dl', href: url, download: 'edited.png', textContent: 'حمّل الصورة' });
+  const show = (src, label) => {
+    add($('iout'), 'img', { src, alt: label });
+    add($('iout'), 'a', { className: 'dl', href: src, download: 'edited.png', textContent: label });
+  };
+  show(url, 'حمّل الصورة');
+  if (!painted && url !== raw) show(raw, 'لو اللي فوق فيه عيب: حمّل ناتج الموديل الكامل');
 });
 
 /* ---------- فيديو ---------- */
@@ -260,6 +299,12 @@ async function video(btn, mode) {
       body.response_format.duration = $('dur').value;
       const f = $('vimg').files[0];
       if (f) body.input = [{ type: 'image', mime_type: f.type, data: await b64(f) }, { type: 'text', text }];
+    } else if (mode === 'upload') {
+      const f = $('vfile').files[0];
+      if (!f) throw new Error('اختار فيديو الأول');
+      if (f.size > 15e6) throw new Error('الفيديو كبير، لازم أقل من 15 ميجا');
+      body.input = [{ type: 'video', mime_type: f.type || 'video/mp4', data: await b64(f) },
+        { type: 'text', text: text + ' Keep everything else the same.' }];
     } else {
       body.previous_interaction_id = lastVideo;
       if (mode === 'extend') body.input = 'Extend this video. ' + text;
@@ -287,6 +332,7 @@ async function video(btn, mode) {
   $('revise').disabled = $('extend').disabled = !lastVideo;
 }
 $('make').onclick = () => video($('make'), 'new');
+$('mine').onclick = () => video($('mine'), 'upload');
 $('revise').onclick = () => video($('revise'), 'edit');
 $('extend').onclick = () => video($('extend'), 'extend');
 
